@@ -1,0 +1,32 @@
+databook-mcp
+Copyright 2026 SEH
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for full license text.
+
+Runtime Dependency Notice
+-------------------------
+The runtime MCP server and SQLite/FTS5 query engine of databook-mcp use the
+Python standard library exclusively and have zero third-party runtime
+dependencies.
+
+Optional Build-Time Extractor Notices
+-------------------------------------
+Index-building extras are optional, are not bundled in this repository, and
+are installed separately by users only when extracting text from PDFs. Their
+respective license notices apply when installed or redistributed:
+
+1. pypdfium2 (optional extra: [build])
+   - Wrapper license: Apache-2.0 / BSD-3-Clause (pypdfium2-team)
+   - Documentation/data artifacts: CC-BY-4.0 where noted by upstream
+   - Bundled PDFium library: BSD-3-Clause (Copyright 2014 The PDFium Authors)
+   - Prebuilt pdfium-binaries packaging: MIT (Copyright 2014-2025 Benoit Blanchon)
+   - Additional PDFium third-party dependency licenses (abseil, agg23,
+     fast_float, freetype, icu, lcms, libjpeg-turbo, libopenjpeg, libpng,
+     llvm-libc, simdutf, zlib) are provided inside the pypdfium2 distribution's
+     BUILD_LICENSES directory.
+
+2. pypdf (optional extras: [build], [pdf-fallback])
+   - License: BSD-3-Clause
+   - Copyright (c) 2006-2008, Mathieu Fenniak; additional contributions
+     copyright respective contributors as recorded in the pypdf LICENSE file.

@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  stdlib-serving-gate:
+    name: Stdlib serving gate (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run zero-dependency core tests
+        run: python -I -B -m unittest discover -s tests -p "test_core_v01.py" -v
+
+  full-e2e-suite:
+    name: Full E2E suite (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install build extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[build]"
+
+      - name: Run full test suite
+        run: python -I -B -m unittest discover -s tests -v
+
+      - name: Run synthetic demo
+        run: python -I -B examples/demo_synthetic.py
+
+      - name: Verify databook CLI
+        run: databook --version
+
+      - name: Verify sdist and wheel build
+        run: |
+          python -m pip install build
+          python -c "import os, pathlib, subprocess, sys; out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'dist'; subprocess.run([sys.executable, '-m', 'build', '--outdir', str(out)], check=True); files = sorted(p.name for p in out.iterdir()); print('Built artifacts:', files); assert any(f.endswith('.whl') for f in files) and any(f.endswith('.tar.gz') for f in files)"
+
+      - name: Verify isolated wheel install (zero runtime deps)
+        shell: python
+        run: |
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import venv
+
+          temp_root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          dist_dir = temp_root / "dist"
+          wheels = sorted(dist_dir.glob("*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel in {dist_dir}, found: {wheels}"
+          wheel = wheels[0]
+
+          venv_dir = temp_root / "wheel_venv"
+          if venv_dir.exists():
+              shutil.rmtree(venv_dir)
+          venv.EnvBuilder(with_pip=True).create(venv_dir)
+
+          bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+          venv_python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+          databook_exe = bin_dir / ("databook.exe" if os.name == "nt" else "databook")
+          clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+          subprocess.run(
+              [str(venv_python), "-m", "pip", "install", "--no-deps", "--no-index", str(wheel)],
+              cwd=str(temp_root),
+              env=clean_env,
+              check=True,
+          )
+
+          ver = subprocess.run(
+              [str(databook_exe), "--version"],
+              cwd=str(temp_root),
+              env=clean_env,
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          print("Isolated wheel version:", ver.stdout.strip())
+          assert ver.stdout.strip().startswith("databook "), ver.stdout
+
+          hlp = subprocess.run(
+              [str(databook_exe), "--help"],
+              cwd=str(temp_root),
+              env=clean_env,
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          assert "serve" in hlp.stdout and "build" in hlp.stdout, hlp.stdout
+
+          subprocess.run(
+              [
+                  str(venv_python),
+                  "-I",
+                  "-B",
+                  "-c",
+                  "import databook_mcp.cli, databook_mcp.queries, databook_mcp.server, databook_mcp.transport",
+              ],
+              cwd=str(temp_root),
+              env=clean_env,
+              check=True,
+          )

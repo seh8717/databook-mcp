@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "databook-mcp"
+version = "0.1.0"
+description = "Page-pinned full-text and outline MCP server for long hardware datasheets and technical manuals"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+authors = [
+  { name = "SEH" },
+]
+keywords = [
+  "mcp",
+  "model-context-protocol",
+  "datasheet",
+  "reference-manual",
+  "sqlite",
+  "fts5",
+  "embedded",
+  "firmware",
+  "pdf",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Embedded Systems",
+  "Topic :: Text Processing :: Indexing",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/seh8717/databook-mcp"
+Repository = "https://github.com/seh8717/databook-mcp"
+Issues = "https://github.com/seh8717/databook-mcp/issues"
+
+[project.optional-dependencies]
+build = ["pypdfium2>=4.30", "pypdf>=5.0"]
+pdf-fallback = ["pypdf>=5.0"]
+
+[project.scripts]
+databook = "databook_mcp.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

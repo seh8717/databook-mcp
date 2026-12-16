@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+*.sqlite*
+*.db
+*-wal
+*-shm
+.databook/
+.venv/
