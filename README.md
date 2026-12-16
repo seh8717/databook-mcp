@@ -24,12 +24,12 @@ Install directly from the GitHub release tag (add `[build]` on machines that ind
 
 ```sh
 # Build + serve (installs optional pypdfium2 and pypdf extractors)
-uv tool install "databook-mcp[build] @ git+https://github.com/seh8717/databook-mcp.git@v0.1.0"
+uv tool install "databook-mcp[build] @ git+https://github.com/seh8717/databook-mcp.git@v0.1.1"
 # or with pip:
-python -m pip install "databook-mcp[build] @ git+https://github.com/seh8717/databook-mcp.git@v0.1.0"
+python -m pip install "databook-mcp[build] @ git+https://github.com/seh8717/databook-mcp.git@v0.1.1"
 
 # Serve-only (Python 3.11+ stdlib only, zero third-party runtime dependencies)
-python -m pip install "databook-mcp @ git+https://github.com/seh8717/databook-mcp.git@v0.1.0"
+python -m pip install "databook-mcp @ git+https://github.com/seh8717/databook-mcp.git@v0.1.1"
 ```
 
 Build an index from local PDFs, inspect it, and query or serve it:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "databook-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Page-pinned full-text and outline MCP server for long hardware datasheets and technical manuals"
 readme = "README.md"
 license = "Apache-2.0"
