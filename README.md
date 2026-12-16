@@ -1,82 +1,74 @@
 # databook-mcp
 
+Page-cited full-text, symbol, and outline MCP server for long hardware datasheets and technical manuals, backed by local SQLite FTS5.
+
 [![CI](https://github.com/seh8717/databook-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/seh8717/databook-mcp/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
-[![Runtime Dependencies: 0 (stdlib only)](https://img.shields.io/badge/Runtime%20Dependencies-0%20(stdlib%20only)-2ea44f.svg)](pyproject.toml)
-
-Page-pinned full-text and outline MCP server for long hardware datasheets and technical manuals — zero vector DB, zero runtime dependencies, permissive licensing only.
-
-**Ask your agent:** *"What happens if I write `TIM1_PSC` while `TIM1_CR1.CEN` is set? Cite both `pdf_page` and `printed_page`."*
-
-```text
-> search(query="TIM1_CR1.CEN") -> 2 hits across all indexed docs (fts="TIM1_CR1.CEN")
-  1. demo32_reference_manual  pdf_page=4  printed_page='2-4'  [symbol+fts]
-     "3 Timers Set TIM1_CR1.CEN to 1 after loading TIM1_ARR... Clear TIM1_CR1.CEN before modifying TIM1_PSC to avoid glitch..."
-  2. demo32_errata_sheet      pdf_page=1  printed_page='E-1'  [symbol+fts]
-     "ERR_TIM_01: Writing TIM1_PSC while TIM1_CR1.CEN is set delays reload by one cycle.
-      Workaround: Clear TIM1_CR1.CEN before updating TIM1_PSC, then re-enable the counter."
-```
-
-One query catches both the reference manual and the errata workaround without splitting `TIM1_CR1.CEN` or confusing physical `pdf_page` with printed page labels.
+[![Serving: stdlib only (optional build extra)](https://img.shields.io/badge/Serving-stdlib%20only%20%28optional%20build%20extra%29-2ea44f.svg)](pyproject.toml)
 
 ## Why `databook-mcp`?
 
-Long MCU reference manuals (often 2,000–6,000+ pages), datasheets, and errata sheets break typical chunk-and-embed pipelines: register names split on `_` or `.`, page numbers drift between physical PDF pages and printed chapter-page labels, and degraded or rotated pages fail silently.
+- **Page-cited answers without a vector database**: Index 2,000–6,000+ page reference manuals once into SQLite FTS5 and serve read-only over stdio MCP using only the Python 3.11+ standard library—no embeddings, no vector DB, and no daemon.
+- **Register and bitfield names stay searchable**: An exact `symbols` table plus FTS5 `tokenchars '_.'` keeps identifiers like `TIM1_CR1.CEN` and `GPIOA_MODER` intact across reference manuals, datasheets, and errata sheets in one query.
+- **Separate physical and printed page numbers**: Every search hit and page read returns both 1-based `pdf_page` and document-printed `printed_page` labels (such as `2-4` or `E-1`), so citations stay verifiable.
+- **Degraded pages are flagged, not hidden**: Empty, low-text, rotated, or multi-column suspect pages carry explicit `quality_flags` (`empty`, `low_chars`, `rotated`, `two_column_suspect`), with an Apache-2.0 core and optional permissive PDF extractors (`pypdfium2`, `pypdf`).
 
-| Dimension | Vector-RAG PDF MCPs | On-the-fly PDF Reader MCPs | **`databook-mcp`** |
-| --- | --- | --- | --- |
-| **Runtime dependencies** | Heavy (embedding model + vector DB / daemon) | PDF parser loaded at query time | **0 external deps** (Python 3.11+ stdlib `sqlite3` + FTS5) |
-| **Exact identifiers (`GPIOA_MODER`, `CTRL0.EN_BIT`)** | Frequently split or blurred by semantic retrieval | Linear scan / ad-hoc regex per call | **Exact `symbols` table + FTS5 `tokenchars '_.'`** across all docs |
-| **Page provenance** | Chunk IDs; physical vs printed labels conflated | Usually physical page index only | **Separate 1-based `pdf_page` and `printed_page`** on every hit/page |
-| **Degraded pages** | Silently dropped or embedded as garbled text | Rarely flagged | **Explicit `quality_flags`** (`empty`, `low_chars`, `rotated`, `two_column_suspect`) |
-| **License chain** | Mixed ML & database stacks | Frequently relies on AGPL-licensed PDF libraries | **Apache-2.0**; optional build backends restricted to permissive `pypdfium2` and `pypdf` |
+**Ask your agent:** *"What happens if I write `TIM1_PSC` while `TIM1_CR1.CEN` is set? Cite both `pdf_page` and `printed_page`."*
 
-## Quickstart (Build Once, Serve Anywhere)
+## Quickstart
 
-### Option A: Direct install from GitHub
-
-Install with the optional `build` extra (`pypdfium2` + `pypdf`) on machines that index PDFs, or omit `[build]` on serving-only machines (zero third-party runtime dependencies):
+Install directly from the GitHub release tag (add `[build]` on machines that index PDFs; omit it on serving-only machines for zero third-party runtime dependencies):
 
 ```sh
-# Build + serve (with PDF extractors):
-uv tool install "databook-mcp[build] @ git+https://github.com/seh8717/databook-mcp.git"
+# Build + serve (installs optional pypdfium2 and pypdf extractors)
+uv tool install "databook-mcp[build] @ git+https://github.com/seh8717/databook-mcp.git@v0.1.0"
 # or with pip:
-pip install "databook-mcp[build] @ git+https://github.com/seh8717/databook-mcp.git"
+python -m pip install "databook-mcp[build] @ git+https://github.com/seh8717/databook-mcp.git@v0.1.0"
 
-# Serve-only (0 runtime deps, Python 3.11+ stdlib only):
-pip install "databook-mcp @ git+https://github.com/seh8717/databook-mcp.git"
+# Serve-only (Python 3.11+ stdlib only, zero third-party runtime dependencies)
+python -m pip install "databook-mcp @ git+https://github.com/seh8717/databook-mcp.git@v0.1.0"
 ```
 
-Then build and query an index:
+Build an index from local PDFs, inspect it, and query or serve it:
 
 ```sh
 databook build --source ./manuals --out ./.databook
 databook status --index ./.databook
-databook call search query=CTRL0.EN_BIT --index ./.databook
-databook call page doc_id=my_manual printed_page=2-3 --index ./.databook
+databook call search query=TIM1_CR1.CEN --index ./.databook
+databook serve --index ./.databook
 ```
 
-### Option B: Local clone & 10-second synthetic demo (no real manuals required)
-
-Clone the repository and run the self-contained demo, which generates three fictional MCU PDFs in a temporary directory, indexes them, exercises `docs`, `outline`, `search`, `page`, and `lookup`, and cleans up automatically (Linux, macOS, and Windows):
+Or try the self-contained synthetic demo from a clone (no real vendor PDFs needed):
 
 ```sh
 git clone https://github.com/seh8717/databook-mcp.git
 cd databook-mcp
-pip install -e ".[build]"
+python -m pip install -e ".[build]"
 python -I -B examples/demo_synthetic.py
 ```
 
-Key demo highlights:
+## Example Output
+
+From `python -I -B examples/demo_synthetic.py` (trimmed to build, `search`, and `page`):
 
 ```text
-[build] Indexed 3 fictional PDFs (8 pages, 16 symbols, 1 caption record) via pypdfium2(3) in 0.58s
+[build] Indexed 3 fictional PDFs (8 pages, 16 symbols, 1 caption record) via pypdfium2(3) in 0.60s
 [tools] Active MCP tools: docs, outline, search, page, lookup
-[3/5] search(query='TIM1_CR1.CEN') -> 2 hits: demo32_reference_manual (pdf_page=4, printed_page='2-4') & demo32_errata_sheet (pdf_page=1, printed_page='E-1')
-[4/5] page(doc_id='demo32_reference_manual', printed_page='2-3') -> pdf_page=3, header='Fictional MCU Technical Reference Manual', quality_flags=[]
-      [quality warning check] demo32_datasheet_pinout pdf_page=1 printed_page='D-1' quality_flags=['low_chars', 'rotated']
-[5/5] lookup(key='Table 2-1') -> demo32_reference_manual pdf_page=3 title='GPIO Register Summary'
+
+[3/5] search(query='TIM1_CR1.CEN') -> 2 hits (fts="TIM1_CR1.CEN"):
+  - demo32_reference_manual pdf_page=4 printed_page='2-4' [symbol+fts]
+    snippet: 3 Timers Set TIM1_CR1.CEN to 1 after loading TIM1_ARR to start the 16-bit counter. Clear TIM1_CR1.CEN before modifying TIM1_PSC to avoid glitch p...
+  - demo32_errata_sheet pdf_page=1 printed_page='E-1' [symbol+fts]
+    snippet: ...2 Errata Sheet - Rev 1.0 ERR_TIM_01: Prescaler update while timer counter is active Description: Writing TIM1_PSC while TIM1_CR1.CEN is set delays reload by one cycle. Workaround: Clear TIM1_CR1.CEN before updating TIM1_PSC, then re-enable the counter.
+
+[4/5] page(doc_id='demo32_reference_manual', printed_page='2-3') -> pdf_page=3, printed_page='2-3', header='Fictional MCU Technical Reference Manual', quality_flags=[]
+  | 2.1 GPIO Registers
+  | Configure GPIOA_MODER bits [1:0] to select input, output, or alternate mode.
+  | Table 2-1: GPIO Register Summary
+  | GPIOA_MODER offset 0x0000 reset 0x00000000 Port A mode control
+  | GPIOA_ODR offset 0x0014 reset 0x00000000 Port A output data
+  [quality warning check] demo32_datasheet_pinout pdf_page=1 printed_page='D-1' quality_flags=['low_chars', 'rotated'] has_quality_warnings=True
 ```
 
 > **Coordinate note:** `outline` spans like `(p.2-3)` are physical 1-based `pdf_page` ranges, whereas `page(..., printed_page='2-3')` resolves the document's printed chapter-page label (physical `pdf_page=3`).
@@ -87,7 +79,7 @@ Key demo highlights:
 ```text
 === databook-mcp Synthetic Fictional MCU Demo (No Real Hardware Data) ===
 
-[build] Indexed 3 fictional PDFs (8 pages, 16 symbols, 1 caption record) via pypdfium2(3) in 0.58s
+[build] Indexed 3 fictional PDFs (8 pages, 16 symbols, 1 caption record) via pypdfium2(3) in 0.60s
 [tools] Active MCP tools: docs, outline, search, page, lookup
 
 [1/5] docs -> 3 documents, 8 pages:
@@ -123,6 +115,16 @@ Temporary synthetic PDFs and SQLite index cleaned up.
 ```
 
 </details>
+
+## How It Compares
+
+| Dimension | Vector-RAG PDF MCPs | On-the-fly PDF Reader MCPs | **`databook-mcp`** |
+| --- | --- | --- | --- |
+| **Runtime dependencies** | Heavy (embedding model + vector DB / daemon) | PDF parser loaded at query time | **0 serving deps** (Python 3.11+ stdlib `sqlite3` + FTS5; optional `[build]` extra for PDF extraction) |
+| **Exact identifiers (`GPIOA_MODER`, `CTRL0.EN_BIT`)** | Frequently split or blurred by semantic retrieval | Linear scan / ad-hoc regex per call | **Exact `symbols` table + FTS5 `tokenchars '_.'`** across all docs |
+| **Page provenance** | Chunk IDs; physical vs printed labels conflated | Usually physical page index only | **Separate 1-based `pdf_page` and `printed_page`** on every hit/page |
+| **Degraded pages** | Silently dropped or embedded as garbled text | Rarely flagged | **Explicit `quality_flags`** (`empty`, `low_chars`, `rotated`, `two_column_suspect`) |
+| **License chain** | Mixed ML & database stacks | Frequently relies on AGPL-licensed PDF libraries | **Apache-2.0**; optional build backends restricted to permissive `pypdfium2` and `pypdf` |
 
 ## MCP Client Configuration
 
