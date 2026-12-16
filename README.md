@@ -7,6 +7,8 @@ Page-cited full-text, symbol, and outline MCP server for long hardware datasheet
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![Serving: stdlib only (optional build extra)](https://img.shields.io/badge/Serving-stdlib%20only%20%28optional%20build%20extra%29-2ea44f.svg)](pyproject.toml)
 
+![databook-mcp demo](docs/demo.svg)
+
 ## Why `databook-mcp`?
 
 - **Page-cited answers without a vector database**: Index 2,000–6,000+ page reference manuals once into SQLite FTS5 and serve read-only over stdio MCP using only the Python 3.11+ standard library—no embeddings, no vector DB, and no daemon.
@@ -50,26 +52,7 @@ python -I -B examples/demo_synthetic.py
 
 ## Example Output
 
-From `python -I -B examples/demo_synthetic.py` (trimmed to build, `search`, and `page`):
-
-```text
-[build] Indexed 3 fictional PDFs (8 pages, 16 symbols, 1 caption record) via pypdfium2(3) in 0.60s
-[tools] Active MCP tools: docs, outline, search, page, lookup
-
-[3/5] search(query='TIM1_CR1.CEN') -> 2 hits (fts="TIM1_CR1.CEN"):
-  - demo32_reference_manual pdf_page=4 printed_page='2-4' [symbol+fts]
-    snippet: 3 Timers Set TIM1_CR1.CEN to 1 after loading TIM1_ARR to start the 16-bit counter. Clear TIM1_CR1.CEN before modifying TIM1_PSC to avoid glitch p...
-  - demo32_errata_sheet pdf_page=1 printed_page='E-1' [symbol+fts]
-    snippet: ...2 Errata Sheet - Rev 1.0 ERR_TIM_01: Prescaler update while timer counter is active Description: Writing TIM1_PSC while TIM1_CR1.CEN is set delays reload by one cycle. Workaround: Clear TIM1_CR1.CEN before updating TIM1_PSC, then re-enable the counter.
-
-[4/5] page(doc_id='demo32_reference_manual', printed_page='2-3') -> pdf_page=3, printed_page='2-3', header='Fictional MCU Technical Reference Manual', quality_flags=[]
-  | 2.1 GPIO Registers
-  | Configure GPIOA_MODER bits [1:0] to select input, output, or alternate mode.
-  | Table 2-1: GPIO Register Summary
-  | GPIOA_MODER offset 0x0000 reset 0x00000000 Port A mode control
-  | GPIOA_ODR offset 0x0014 reset 0x00000000 Port A output data
-  [quality warning check] demo32_datasheet_pinout pdf_page=1 printed_page='D-1' quality_flags=['low_chars', 'rotated'] has_quality_warnings=True
-```
+The terminal preview at the top is rendered from [`docs/demo.txt`](docs/demo.txt), captured from `python -I -B examples/demo_synthetic.py` (trimmed to `build`, `search`, `page`, and `lookup`).
 
 > **Coordinate note:** `outline` spans like `(p.2-3)` are physical 1-based `pdf_page` ranges, whereas `page(..., printed_page='2-3')` resolves the document's printed chapter-page label (physical `pdf_page=3`).
 
@@ -261,6 +244,14 @@ Full end-to-end build, scaling, and demo smoke tests require the optional `build
 
 ```sh
 python -I -B -m unittest discover -s tests -v
+```
+
+### Regenerating the demo image
+
+After updating `docs/demo.txt` from real demo output, re-render `docs/demo.svg` with:
+
+```sh
+python -I -B tools/render_terminal_svg.py docs/demo.txt docs/demo.svg --title "databook-mcp - synthetic demo" --max-cols 112
 ```
 
 ## Lawful Local Use Notice
