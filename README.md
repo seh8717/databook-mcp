@@ -13,7 +13,7 @@ Page-cited full-text, symbol, and outline MCP server for long hardware datasheet
 
 - **Page-cited answers without a vector database**: Index 2,000–6,000+ page reference manuals once into SQLite FTS5 and serve read-only over stdio MCP using only the Python 3.11+ standard library—no embeddings, no vector DB, and no daemon.
 - **Register and bitfield names stay searchable**: An exact `symbols` table plus FTS5 `tokenchars '_.'` keeps identifiers like `TIM1_CR1.CEN` and `GPIOA_MODER` intact across reference manuals, datasheets, and errata sheets in one query.
-- **Separate physical and printed page numbers**: Every search hit and page read returns both 1-based `pdf_page` and document-printed `printed_page` labels (such as `2-4` or `E-1`), so citations stay verifiable.
+- **Separate physical and printed page numbers**: Every search hit and page read returns 1-based `pdf_page` alongside detected `printed_page` labels (such as `1358`, `iv`, `2-4`, or `E-1`), or `null` when no printed label can be reliably established. Explicit `Page N` labels on the first or last line are read in documents of any length; numbers embedded in other header or footer text need 16 or more pages with consistent numbering. On a page without its own header or footer, a body number near a page edge that happens to match that numbering can be taken as the label.
 - **Degraded pages are flagged, not hidden**: Empty, low-text, rotated, or multi-column suspect pages carry explicit `quality_flags` (`empty`, `low_chars`, `rotated`, `two_column_suspect`), with an Apache-2.0 core and optional permissive PDF extractors (`pypdfium2`, `pypdf`).
 
 **Ask your agent:** *"What happens if I write `TIM1_PSC` while `TIM1_CR1.CEN` is set? Cite both `pdf_page` and `printed_page`."*
@@ -105,7 +105,7 @@ Temporary synthetic PDFs and SQLite index cleaned up.
 | --- | --- | --- | --- |
 | **Runtime dependencies** | Heavy (embedding model + vector DB / daemon) | PDF parser loaded at query time | **0 serving deps** (Python 3.11+ stdlib `sqlite3` + FTS5; optional `[build]` extra for PDF extraction) |
 | **Exact identifiers (`GPIOA_MODER`, `CTRL0.EN_BIT`)** | Frequently split or blurred by semantic retrieval | Linear scan / ad-hoc regex per call | **Exact `symbols` table + FTS5 `tokenchars '_.'`** across all docs |
-| **Page provenance** | Chunk IDs; physical vs printed labels conflated | Usually physical page index only | **Separate 1-based `pdf_page` and `printed_page`** on every hit/page |
+| **Page provenance** | Chunk IDs; physical vs printed labels conflated | Usually physical page index only | **Separate 1-based `pdf_page` and detected `printed_page`** (`null` if undetermined) on every hit/page |
 | **Degraded pages** | Silently dropped or embedded as garbled text | Rarely flagged | **Explicit `quality_flags`** (`empty`, `low_chars`, `rotated`, `two_column_suspect`) |
 | **License chain** | Mixed ML & database stacks | Frequently relies on AGPL-licensed PDF libraries | **Apache-2.0**; optional build backends restricted to permissive `pypdfium2` and `pypdf` |
 
@@ -147,7 +147,7 @@ Every registered tool declares `annotations.readOnlyHint: true`, enforces `addit
 | `docs` | `role?` | Lists indexed `doc_id`s, roles, `page_count`, `indexed_pages`, `has_outline`, `flagged_pages`, and `quality_flag_counts`. |
 | `outline` | `doc_id?`, `max_level?` (`>= 1`), `query?`, `offset?` (`>= 0`, default `0`), `limit?` (`1–500`, default `100`) | Browses chapter/section hierarchy with physical 1-based inclusive `page_start`..`page_end` ranges and `end_exact` flags. |
 | `search` | **`query`**, `doc_id?`, `offset?` (`>= 0`, default `0`), `limit?` (`1–100`, default `20`) | Searches across **all** indexed documents by default (filter with `doc_id` when needed). Combines exact `symbols` hits with FTS5 BM25 ranking (`match_source`: `symbol`, `fts`, or `symbol+fts`). |
-| `page` | **`doc_id`**, `pdf_page?` (`>= 1`) **XOR** `printed_page?`, `offset?` (`>= 0`, default `0`), `max_chars?` (`200–100000`, default `16000`), `raw?` (default `false`) | Reads page text (`text` for single match, `matches[]` when a `printed_page` matches multiple physical pages) windowed by `offset`/`max_chars`, returning `total_chars`, `truncated`, and `next_offset` (when truncated), plus `pdf_page`, `printed_page`, stripped `header`, and `quality_flags`. |
+| `page` | **`doc_id`**, `pdf_page?` (`>= 1`) **XOR** `printed_page?`, `offset?` (`>= 0`, default `0`), `max_chars?` (`200–100000`, default `16000`), `raw?` (default `false`) | Reads page text (`text` for single match, `matches[]` when a `printed_page` matches multiple physical pages) windowed by `offset`/`max_chars`, returning `total_chars`, `truncated`, and `next_offset` (when truncated), plus `pdf_page`, `printed_page` (`null` when no printed label could be established), stripped `header`, and `quality_flags`. |
 
 ### Conditional tools (registered only when populated)
 

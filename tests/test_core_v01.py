@@ -532,6 +532,299 @@ class PageRegressionTests(unittest.TestCase):
             entry = compute_outline(outline, 4, {end: body})[0]
             self.assertEqual((entry.page_end, entry.end_exact), expected, body)
 
+    def test_stage_a_regressions_cases_1_to_3(self):
+        # Case 1: bare bottom numbers beat inner prose page references (4 and 12 pages)
+        for n in (4, 12):
+            for mid in ("See also page {p}", "(see page {p} for details)", "see  page {p}"):
+                with self.subTest(case="1", n=n, mid=mid):
+                    pages = prepare_pages([
+                        ExtractedPage(i, f"Body.\n{mid.format(p=i + 11)}\n{i}", 0)
+                        for i in range(1, n + 1)
+                    ])
+                    self.assertEqual([p.printed_page for p in pages], [str(i) for i in range(1, n + 1)])
+
+        # Case 2: Stage A bare runs across pages that also start with `Page N`
+        for n, specials in ((4, {3}), (12, {3, 7, 11})):
+            with self.subTest(case="2", n=n):
+                pages = prepare_pages([
+                    ExtractedPage(
+                        i,
+                        (f"Page {i}\n" if i in specials else "") + f"Body {i}.\n{i}",
+                        0,
+                    )
+                    for i in range(1, n + 1)
+                ])
+                self.assertEqual([p.printed_page for p in pages], [str(i) for i in range(1, n + 1)])
+                for i, page in enumerate(pages, 1):
+                    if i not in specials:
+                        self.assertNotIn(str(i), page.body.splitlines())
+                    else:
+                        self.assertNotIn(f"Page {i}", page.body.splitlines())
+
+        # Case 3: explicit Stage A labels with long whitespace, dashes, and Roman numerals
+        for text, expected in (
+            ("Body.\nPage" + (" " * 395) + "12", "12"),
+            ("Body.\n-" + (" " * 395) + "12" + (" " * 10) + "-", "12"),
+            ("Body.\nPage" + (" " * 395) + "iv", "iv"),
+            ("Body.\n-" + (" " * 395) + "iv" + (" " * 10) + "-", "iv"),
+        ):
+            with self.subTest(case="3", expected=expected):
+                page, = prepare_pages([ExtractedPage(1, text, 0)])
+                self.assertEqual(page.printed_page, expected)
+
+    def test_stage_b_document_consensus_and_real_layouts(self):
+        # Trailing section-name footers with unnumbered cover, singleton section, TOC, and back cover (>= 16 pages)
+        sections = (
+            ["Colophon"]
+            + ["Table of Contents"] * 3
+            + ["Overview"] * 4
+            + ["Clocks"] * 4
+            + ["Errata"] * 4
+        )
+        raw_pages = ["Fictional MCU Datasheet\nCover Title\nExample Semiconductor"]
+        for idx, sec in enumerate(sections, 1):
+            sep = " " if sec == "Table of Contents" else "                        "
+            raw_pages.append(f"Section {sec} body {idx}.\n{sec}{sep}{idx}")
+        raw_pages.append("Example Semiconductor")
+        pages = prepare_pages([ExtractedPage(i, txt, 0) for i, txt in enumerate(raw_pages, 1)])
+        self.assertEqual(
+            [p.printed_page for p in pages],
+            [None, *(str(i) for i in range(1, len(sections) + 1)), None],
+        )
+        self.assertIn("Errata                        13", pages[13].body)
+
+        # Alternating odd/even footers above copyright line, blank page at bot-4, and unnumbered ends
+        copy_ln = "Copyright (c) 2024 Example Semiconductor"
+        alt_pages = ["Fictional MCU Reference Manual\nRev C\nMarch 2024", ""]
+        for p in range(3, 19):
+            if p % 2 == 1:
+                alt_pages.append(
+                    f"3.{p} Overview\nBody on odd page {p}.\nDOC999 - OCTOBER 2021 - REVISED MARCH 2024\n"
+                    f"Submit Feedback\nFictional MCU Reference Manual {p}\n{copy_ln}"
+                )
+            elif p == 18:
+                alt_pages.append(
+                    f"3.{p} Power\n{p} Fictional MCU Reference Manual                        DOC999 - OCTOBER 2021 - REVISED MARCH 2024\n"
+                    f"Submit Feedback\n{copy_ln}\nThis page intentionally left blank."
+                )
+            else:
+                alt_pages.append(
+                    f"3.{p} Details\nBody on even page {p}.\n{p} Fictional MCU Reference Manual                        DOC999 - OCTOBER 2021 - REVISED MARCH 2024\n"
+                    f"Submit Feedback\n{copy_ln}"
+                )
+        alt_pages.append(f"IMPORTANT NOTICE\nLegal disclaimer.\n{copy_ln}")
+        alt_res = prepare_pages([ExtractedPage(i, txt, 0) for i, txt in enumerate(alt_pages, 1)])
+        self.assertEqual(
+            [p.printed_page for p in alt_res],
+            [None, None, *(str(p) for p in range(3, 19)), None],
+        )
+
+        # Bare number above a repeated multi-word copyright line (>= 16 pages)
+        bare_copy = prepare_pages([
+            ExtractedPage(i, f"Section detail {i}.\n{100 + i}\n{copy_ln}", 0)
+            for i in range(1, 17)
+        ])
+        self.assertEqual([p.printed_page for p in bare_copy], [str(100 + i) for i in range(1, 17)])
+
+        # Inline explicit `DOC-page N` alternating left/right (Microchip-style, >= 16 pages)
+        inline_res = prepare_pages([
+            ExtractedPage(
+                i,
+                (
+                    f"Copyright 2024 Example Corp                        DOC123A-page {i}\nBody {i}."
+                    if i % 2 == 1
+                    else f"DOC123A-page {i}                        Copyright 2024 Example Corp\nBody {i}."
+                ),
+                0,
+            )
+            for i in range(1, 17)
+        ])
+        self.assertEqual([p.printed_page for p in inline_res], [str(i) for i in range(1, 17)])
+
+        # Unnumbered front matter + explicit Roman/chapter formats preserved alongside Stage B body
+        mixed = (
+            [ExtractedPage(1, "Cover Title\nExample Corp", 0)]
+            + [ExtractedPage(2, "Preface A\nPage ii", 0)]
+            + [ExtractedPage(3, "Errata A\n- E-1 -", 0)]
+            + [ExtractedPage(4, "Manual | p. 2-4", 0)]
+            + [ExtractedPage(i, f"Body {i}.\nOverview                        {i - 4}", 0) for i in range(5, 21)]
+        )
+        mixed_res = prepare_pages(mixed)
+        self.assertEqual(
+            [p.printed_page for p in mixed_res],
+            [None, "ii", "E-1", "2-4", *(str(i - 4) for i in range(5, 21))],
+        )
+
+    def test_stage_b_false_positives_priority_and_ambiguity_cases_4_to_10(self):
+        # Cases 4, 5, 6: all null over 4 and 12 pages
+        neg_fmts = (
+            "Body.\ncontinued on page {p1}",
+            "Body.\nWrite flash page {i}",
+            "Body.\nPage {i} contains configuration bytes",
+            "Body {i}.\n{i}  Configure clocks",
+            "Body {i}.\n{i} Configure system clocks",
+            "Body {i}.\n{i}  Reserved  0",
+            "Body {i}.\nADC\n{i}\nRegister description",
+            "Data.\nFigure  {i}",
+            "Data.\nSection  {i}",
+            "Data.\nRegister Offset  {i}",
+            "Data.\nDevice Rev  {i}",
+            "Data.\nPart Number  {i}",
+            "Data.\nCopyright  {y}",
+            "Data.\nADC_DATA | {i}",
+            "Data.\n{i}  GPIO_IN  RW",
+            "Data.\n{i} Configure clocks",
+            "Body.\nREG_ADDR\n{i}\nRW",
+        )
+        for count in (4, 12):
+            for fmt in neg_fmts:
+                with self.subTest(count=count, fmt=fmt):
+                    pages = prepare_pages([
+                        ExtractedPage(i, fmt.format(i=i, p1=i + 1, y=2020 + i), 0)
+                        for i in range(1, count + 1)
+                    ])
+                    self.assertEqual([p.printed_page for p in pages], [None] * count)
+
+        # Case 7 (previous cases 4, 5, 6 after Stage B0 removal)
+        inner_explicit_short = prepare_pages([
+            ExtractedPage(i, f"Body.\nPage {i}\nADC_DATA | {i + 10}", 0)
+            for i in range(1, 5)
+        ])
+        self.assertEqual([p.printed_page for p in inner_explicit_short], [None] * 4)
+
+        no_contradict = prepare_pages(
+            [ExtractedPage(i, f"Body.\nADC_DATA | {i}\nPage {20 + i}", 0) for i in range(1, 4)]
+            + [ExtractedPage(4, "Body.\nADC_DATA | 4", 0)]
+        )
+        self.assertEqual([p.printed_page for p in no_contradict], ["21", "22", "23", None])
+
+        # Stage A contradictions count against a Stage B group on larger documents too
+        contradicted_20 = prepare_pages(
+            [ExtractedPage(i, f"Body.\nManual                        {i}\nPage {100 + i}", 0) for i in range(1, 11)]
+            + [ExtractedPage(i, f"Body.\nManual                        {i}", 0) for i in range(11, 21)]
+        )
+        self.assertEqual(
+            [p.printed_page for p in contradicted_20],
+            [*(str(100 + i) for i in range(1, 11)), *([None] * 10)],
+        )
+
+        # Linear time on long whitespace edge lines and 2,000 distinct offsets
+        import time
+        t0 = time.perf_counter()
+        ws_res = prepare_pages([
+            ExtractedPage(i, f"Body.\nUnique{i}" + (" " * 4000) + "??\nEnd.", 0)
+            for i in range(1, 10)
+        ])
+        self.assertLess(time.perf_counter() - t0, 0.2)
+        self.assertEqual([p.printed_page for p in ws_res], [None] * 9)
+
+        t1 = time.perf_counter()
+        distinct_res = prepare_pages([
+            ExtractedPage(i, f"Body.\nManual {i * 3}", 0)
+            for i in range(1, 2001)
+        ])
+        self.assertLess(time.perf_counter() - t1, 0.3)
+        self.assertTrue(all(p.printed_page is None for p in distinct_res))
+
+        # Third-audit cases: inner Page N references, 2/3 coverage, and caption/heading prefixes
+        for body_fmt in ("Flash map\nPage {p}\nErase block address", "See\nPage {p}\nfor details."):
+            for n in (4, 12):
+                with self.subTest(body_fmt=body_fmt, n=n):
+                    res = prepare_pages([ExtractedPage(i, body_fmt.format(p=i + 11), 0) for i in range(1, n + 1)])
+                    self.assertEqual([p.printed_page for p in res], [None] * n)
+            for n in (16, 60):
+                with self.subTest(body_fmt=body_fmt, n=n, with_footer=True):
+                    res = prepare_pages([
+                        ExtractedPage(i, f"{body_fmt.format(p=i + 11)}\nDevice Handbook {i}", 0)
+                        for i in range(1, n + 1)
+                    ])
+                    got = [p.printed_page for p in res]
+                    self.assertIn(got, ([None] * n, [str(i) for i in range(1, n + 1)]))
+
+        # 16 pages with Guide {i} footer where first 8 also contain See\nPage {i+1}\nfor details.
+        guide_res = prepare_pages([
+            ExtractedPage(
+                i,
+                (f"See\nPage {i + 1}\nfor details.\nGuide {i}" if i <= 8 else f"Body.\nGuide {i}"),
+                0,
+            )
+            for i in range(1, 17)
+        ])
+        self.assertEqual([p.printed_page for p in guide_res], [str(i) for i in range(1, 17)])
+
+        # 15 pages `Body.\nPage {i}` then `Unnumbered insert.\n<Caption> 16` -> last page null
+        for word in ("Figure", "Fig.", "Section", "Table", "Chapter", "Appendix", "Equation",
+                     "Example", "Step", "Note", "Rev", "Revision", "Offset", "Number"):
+            for sep in (" ", "  "):
+                with self.subTest(word=word, sep=sep):
+                    res = prepare_pages(
+                        [ExtractedPage(i, f"Body.\nPage {i}", 0) for i in range(1, 16)]
+                        + [ExtractedPage(16, f"Unnumbered insert.\n{word}{sep}16", 0)]
+                    )
+                    self.assertEqual([p.printed_page for p in res], [*(str(i) for i in range(1, 16)), None])
+
+        # 16 pages with Figure {i+11}, 15 of them with Manual {i} footer -> 1..15 and null
+        fig_vs_manual = prepare_pages([
+            ExtractedPage(i, f"Figure {i + 11}\nManual {i}" if i <= 15 else f"Figure {i + 11}", 0)
+            for i in range(1, 17)
+        ])
+        self.assertEqual([p.printed_page for p in fig_vs_manual], [*(str(i) for i in range(1, 16)), None])
+
+        # 60 pages where 30 have Figure {i+11} -> all null
+        half_fig = prepare_pages([
+            ExtractedPage(i, f"Body.\nFigure {i + 11}" if i <= 30 else f"Body {i}.", 0)
+            for i in range(1, 61)
+        ])
+        self.assertEqual([p.printed_page for p in half_fig], [None] * 60)
+
+        # Cases 8 & 9: 60-page doc with Case 4 & 5 lines on pages 20..31, with and without real footer
+        noise_fmts = (
+            "continued on page {p1}",
+            "Write flash page {i}",
+            "Page {i} contains configuration bytes",
+            "{i}  Configure clocks",
+            "{i} Configure system clocks",
+            "{i}  Reserved  0",
+            "ADC\n{i}\nRegister description",
+        )
+        for nfmt in noise_fmts:
+            with self.subTest(noise=nfmt):
+                with_footer = prepare_pages([
+                    ExtractedPage(
+                        i,
+                        f"Body {i}."
+                        + (f"\n{nfmt.format(i=i, p1=i + 1)}" if 20 <= i <= 31 else "")
+                        + f"\nManual Overview                        {i}",
+                        0,
+                    )
+                    for i in range(1, 61)
+                ])
+                self.assertEqual([p.printed_page for p in with_footer], [str(i) for i in range(1, 61)])
+
+                without_footer = prepare_pages([
+                    ExtractedPage(
+                        i,
+                        f"Body {i}." + (f"\n{nfmt.format(i=i, p1=i + 1)}" if 20 <= i <= 31 else ""),
+                        0,
+                    )
+                    for i in range(1, 61)
+                ])
+                self.assertEqual([p.printed_page for p in without_footer], [None] * 60)
+
+        # Case 10: `Device Reference Manual {i}\ncontinued on page {i+1}` over 60 pages -> 1..60 or null, never 2..61
+        case10 = prepare_pages([
+            ExtractedPage(i, f"Body.\nDevice Reference Manual {i}\ncontinued on page {i + 1}", 0)
+            for i in range(1, 61)
+        ])
+        self.assertEqual([p.printed_page for p in case10], [str(i) for i in range(1, 61)])
+
+        # Equal-coverage ambiguity between two plausible offsets yields null
+        tied = prepare_pages([
+            ExtractedPage(i, f"Body.\nDocument Title {i}\nChapter Title {i + 1}", 0)
+            for i in range(1, 21)
+        ])
+        self.assertEqual([p.printed_page for p in tied], [None] * 20)
+
 
 if __name__ == "__main__":
     unittest.main()

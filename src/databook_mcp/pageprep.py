@@ -8,9 +8,32 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Sequence
 
-PAGEPREP_VERSION = "2"
+PAGEPREP_VERSION = "3"
 _PROTECTED_RE = re.compile(r"\d|[|/\t]")
 _TABULAR_RE = re.compile(r"\t| {2,}")
+
+# Stage B document-level edge printed-page inference
+_STAGE_B_BOT_WINDOW = 4
+_STAGE_B_TOP_WINDOW = 3
+_STAGE_B_MAX_RAW_LEN = 400
+_STAGE_B_MIN_PAGES = 16
+_STAGE_B_MIN_RUN = 8
+
+_POSITIVE_INT_RE = re.compile(r"^[1-9]\d{0,4}$")
+_END_INT_RE = re.compile(r"[1-9]\d{0,4}$")
+_START_INT_RE = re.compile(r"^[1-9]\d{0,4}")
+_INLINE_PAGE_RE = re.compile(
+    r"(?:^|\s{2,}|\t|[-–—|/]\s*)(?:page|p\.)\s+([1-9]\d{0,4})(?=$|\s{2,}|\t|\s*[-–—|/])",
+    re.IGNORECASE,
+)
+_HEX_LITERAL_RE = re.compile(r"\b(?:0x[0-9a-fA-F]+|[0-9][0-9a-fA-F]*h)\b")
+_CODE_SYMBOL_RE = re.compile(r"\b[A-Z][A-Z0-9_]*(?:_[A-Z0-9_]+|\.[A-Z0-9_]+)\b")
+_PURE_NUMERIC_RE = re.compile(r"^[+-]?\d+(?:[.,:/-]\d+)*$")
+_DELIM_CHARS = frozenset("|•·–—-")
+_REG_ACCESS_WORDS = frozenset("rw ro wo r/w w1c w0c w1s w0s rc rs r/w1c".split())
+_CAPTION_PREFIX_WORDS = frozenset(
+    "figure fig table section chapter appendix equation example step note rev revision offset number".split()
+)
 
 # Patterns for quality checks and page cleanup
 _NON_WS_RE = re.compile(r"\s+")
@@ -391,11 +414,13 @@ def _extract_explicit_printed_page(line: str) -> tuple[str | None, bool]:
             if label and any(ch.isdigit() for ch in label) or _roman_to_int(label) is not None:
                 return label, True
 
-    m_trail = _TRAILING_PAGE_RE.search(stripped)
-    if m_trail:
-        label = m_trail.group(1).strip()
-        if label and (any(ch.isdigit() for ch in label) or _roman_to_int(label) is not None):
-            return label, False
+    low = stripped.lower()
+    if "page" in low or "p." in low:
+        m_trail = _TRAILING_PAGE_RE.search(stripped)
+        if m_trail:
+            label = m_trail.group(1).strip()
+            if label and (any(ch.isdigit() for ch in label) or _roman_to_int(label) is not None):
+                return label, False
 
     return None, False
 
@@ -416,6 +441,184 @@ def _parse_bare_edge_token(line: str) -> tuple[str, str, int] | None:
         if val is not None:
             return stripped.lower(), "roman", val
     return None
+
+
+def _split_edge_int(line: str, from_end: bool) -> tuple[str, str, int] | None:
+    """Linear-time split of `(shell, sep_kind, int_value)` from either end of a bounded line."""
+    m = _END_INT_RE.search(line) if from_end else _START_INT_RE.match(line)
+    if not m or (from_end and m.start() == 0) or (not from_end and m.end() == len(line)):
+        return None
+    val = int(m.group(0))
+    rest = line[: m.start()] if from_end else line[m.end() :]
+    stripped = rest.rstrip() if from_end else rest.lstrip()
+    ws_len = len(rest) - len(stripped)
+    sep = rest[len(stripped) :] if from_end else rest[:ws_len]
+    if stripped and (stripped[-1] if from_end else stripped[0]) in _DELIM_CHARS:
+        delim = stripped[-1] if from_end else stripped[0]
+        inner = stripped[:-1] if from_end else stripped[1:]
+        trimmed = inner.rstrip() if from_end else inner.lstrip()
+        if delim == "|" or (ws_len > 0 and len(trimmed) < len(inner)):
+            return (trimmed, "delim", val) if trimmed else None
+    if ws_len == 0 or not stripped:
+        return None
+    return stripped, ("wide" if ("\t" in sep or ws_len >= 2) else "single"), val
+
+
+def _is_plausible_footer_shell(shell: str, from_end: bool, sep_kind: str) -> bool:
+    """Reject register/table rows, caption/heading prefixes, and prose `... page N` references."""
+    if not shell or not any(ch.isalpha() for ch in shell):
+        return False
+    if _HEX_LITERAL_RE.search(shell) or _CODE_SYMBOL_RE.search(shell) or len(_TABULAR_RE.findall(shell)) >= 2:
+        return False
+    if "|" in shell and any(_PURE_NUMERIC_RE.fullmatch(c.strip()) for c in shell.split("|") if c.strip()):
+        return False
+    words = shell.split()
+    if any(w.rstrip(".:,;)").lstrip("([").lower() in _REG_ACCESS_WORDS for w in words):
+        return False
+    if from_end:
+        last_low = words[-1].rstrip(".:,;)").lower()
+        if last_low in _CAPTION_PREFIX_WORDS:
+            return False
+        if sep_kind == "single" and (last_low in {"page", "p"} or _PURE_NUMERIC_RE.fullmatch(last_low)):
+            return False
+    return True
+
+
+def _longest_consecutive_run(sorted_pages: list[int]) -> int:
+    if not sorted_pages:
+        return 0
+    best = cur = 1
+    for prev, nxt in zip(sorted_pages, sorted_pages[1:]):
+        if nxt == prev + 1:
+            cur += 1
+            if cur > best:
+                best = cur
+        else:
+            cur = 1
+    return best
+
+
+def _select_offset_winner(
+    cand_by_offset: dict[int, set[int]],
+    stage_a_offsets: dict[int, int],
+    text_pages: int,
+) -> int | None:
+    """Pick a unique winning offset passing run, two-thirds coverage, and ambiguity checks."""
+    stage_a_by_offset: dict[int, set[int]] = {}
+    for p, d in stage_a_offsets.items():
+        stage_a_by_offset.setdefault(d, set()).add(p)
+    total_a = len(stage_a_offsets)
+    empty: set[int] = set()
+
+    passing: list[tuple[int, int, int]] = []
+    for delta, cand_pages in cand_by_offset.items():
+        if not cand_pages:
+            continue
+        same_a = stage_a_by_offset.get(delta, empty)
+        support_len = len(cand_pages) + len(same_a)
+        net_coverage = support_len - (total_a - len(same_a))
+        if net_coverage * 3 < text_pages * 2:
+            continue
+        support = sorted(cand_pages | same_a)
+        if _longest_consecutive_run(support) < _STAGE_B_MIN_RUN:
+            continue
+        passing.append((net_coverage, support_len, delta))
+    if not passing:
+        return None
+    passing.sort(reverse=True)
+    if len(passing) >= 2 and passing[0][0] == passing[1][0]:
+        return None
+    return passing[0][2]
+
+
+def _infer_stage_b_printed_pages(
+    page_lines_list: Sequence[list[str]],
+    edge_indices: Sequence[list[int]],
+    stage_a_labels: Sequence[str | None],
+) -> list[str | None]:
+    """Stage B: fill only pages Stage A left null using document-level offset consensus."""
+    total_pages = len(page_lines_list)
+    result: list[str | None] = [None] * total_pages
+    text_pages = sum(1 for idxs in edge_indices if idxs)
+    if total_pages < _STAGE_B_MIN_PAGES or text_pages == 0 or all(lbl is not None for lbl in stage_a_labels):
+        return result
+
+    # Collect bounded edge lines and identify static repeated lines.
+    page_edges: list[tuple[list[tuple[str, str]], list[tuple[str, str]]]] = []
+    line_pages: dict[str, list[int]] = {}
+    for page_idx, (lines, non_empty) in enumerate(zip(page_lines_list, edge_indices)):
+        if not non_empty:
+            page_edges.append(([], []))
+            continue
+        n = len(non_empty)
+        seen: set[str] = set()
+        bot: list[tuple[str, str]] = []
+        top: list[tuple[str, str]] = []
+        for bucket, idxs in (
+            (bot, [non_empty[-1 - d] for d in range(min(_STAGE_B_BOT_WINDOW, n))]),
+            (top, [non_empty[d] for d in range(min(_STAGE_B_TOP_WINDOW, n))]),
+        ):
+            for line_idx in idxs:
+                stripped = lines[line_idx].strip()
+                if not stripped or len(stripped) > _STAGE_B_MAX_RAW_LEN:
+                    bucket.append(("", ""))
+                    continue
+                norm = _normalize_line_key(stripped)
+                bucket.append((stripped, norm))
+                if norm not in seen:
+                    seen.add(norm)
+                    line_pages.setdefault(norm, []).append(page_idx)
+        page_edges.append((bot, top))
+
+    constant_lines = {
+        ln for ln, ps in line_pages.items()
+        if len(ps) >= 3 or any(b - a == 1 for a, b in zip(ps, ps[1:]))
+    }
+    static_footers = {
+        ln for ln, ps in line_pages.items()
+        if len(ps) >= 2 and len(ln.split()) >= 2 and _is_plausible_footer_shell(ln, False, "wide")
+    }
+    stage_a_offsets = {
+        i: int(lbl) - (i + 1)
+        for i, lbl in enumerate(stage_a_labels)
+        if lbl is not None and _POSITIVE_INT_RE.fullmatch(lbl)
+    }
+
+    cand_by_offset: dict[int, set[int]] = {}
+    for page_idx, (bot, top) in enumerate(page_edges):
+        if stage_a_labels[page_idx] is not None:
+            continue
+        for rows in (bot, top):
+            outer_has_footer = False
+            for depth, (stripped, norm) in enumerate(rows):
+                has_footer = outer_has_footer
+                if norm in static_footers:
+                    outer_has_footer = True
+                if not stripped or norm in constant_lines or _DOT_LEADER_CHECK_RE.search(stripped):
+                    continue
+                if _POSITIVE_INT_RE.fullmatch(stripped):
+                    if depth > 0 and has_footer:
+                        cand_by_offset.setdefault(int(stripped) - (page_idx + 1), set()).add(page_idx)
+                    continue
+                exp_lbl, is_pure = _extract_explicit_printed_page(stripped)
+                if is_pure and exp_lbl is not None and _POSITIVE_INT_RE.fullmatch(exp_lbl):
+                    cand_by_offset.setdefault(int(exp_lbl) - (page_idx + 1), set()).add(page_idx)
+                    continue
+                low = stripped.lower()
+                if "page" in low or "p." in low:
+                    m_in = _INLINE_PAGE_RE.search(stripped)
+                    if m_in:
+                        cand_by_offset.setdefault(int(m_in.group(1)) - (page_idx + 1), set()).add(page_idx)
+                for from_end in (True, False):
+                    split = _split_edge_int(stripped, from_end)
+                    if split is not None and _is_plausible_footer_shell(split[0], from_end, split[1]):
+                        cand_by_offset.setdefault(split[2] - (page_idx + 1), set()).add(page_idx)
+
+    winner = _select_offset_winner(cand_by_offset, stage_a_offsets, text_pages)
+    if winner is not None:
+        for p in cand_by_offset[winner]:
+            result[p] = str(p + 1 + winner)
+    return result
 
 
 def _is_protected_line(norm_line: str, protected_headings: set[str]) -> bool:
@@ -502,6 +705,10 @@ def prepare_pages(
                     if explicit_printed[i][0] is None and bare_confirmed[i][0] is None:
                         bare_confirmed[i] = (token[0], side)
 
+    # Stage B fills only pages Stage A left null and never alters body text.
+    stage_a_labels = [explicit_printed[i][0] or bare_confirmed[i][0] for i in range(total_pages)]
+    stage_b_labels = _infer_stage_b_printed_pages(page_lines_list, edge_indices, stage_a_labels)
+
     # Running header/footer detection when document has >= 4 pages
     repeated_headers: set[str] = set()
     repeated_footers: set[str] = set()
@@ -534,7 +741,7 @@ def prepare_pages(
         non_empty_indices = edge_indices[idx]
 
         header_text = ""
-        printed_label = explicit_printed[idx][0] or bare_confirmed[idx][0]
+        printed_label = stage_a_labels[idx] or stage_b_labels[idx]
         pure_page_pos = explicit_printed[idx][1] or bare_confirmed[idx][1]
 
         removed_indices: set[int] = set()

@@ -1010,6 +1010,58 @@ class BuildRegressionTests(unittest.TestCase):
         with DatabookServer(self.out) as server:
             self.assertNotIn("examples", server.list_tool_names())
 
+    def test_embedded_printed_page_e2e_lookup_and_pageprep_version(self):
+        pages = [SyntheticPageSpec(lines=["Fictional MCU Datasheet", "Cover Page"])]
+        no_footer_pages = [SyntheticPageSpec(lines=["Fictional MCU Datasheet", "Cover Page"])]
+        for idx in range(1, 17):
+            section = ("Overview ", "Clocks ", "Timers ", "Errata ")[(idx - 1) // 4]
+            body = "ERR_PLL_01 workaround notes." if idx == 15 else f"Section {section.strip()} details."
+            heading_lines = [f"{section.strip()} Notes", body]
+            pages.append(
+                SyntheticPageSpec(
+                    lines=heading_lines,
+                    two_column_rows=[TwoColumnRow(section, str(idx))],
+                )
+            )
+            no_footer_pages.append(SyntheticPageSpec(lines=heading_lines))
+        write_synthetic_pdf(self.pdf, SyntheticPdfSpec(pages=pages, title="Fictional MCU Datasheet"))
+        no_footer_pdf = write_synthetic_pdf(
+            self.root / "no_footer.pdf",
+            SyntheticPdfSpec(pages=no_footer_pages, title="Fictional MCU Datasheet"),
+        )
+        for backend in ("pypdfium2", "pypdf"):
+            with self.subTest(backend=backend):
+                # Emptying footer rows must leave all printed_page labels null (proving footers drive detection).
+                nf_out = self.root / f"out_nf_{backend}"
+                build_index(source=no_footer_pdf, out=nf_out, extractor=backend, doc_id="mcu_nf")
+                with DatabookServer(nf_out) as server:
+                    with self.assertRaises(ValueError):
+                        server.call_tool("page", {"doc_id": "mcu_nf", "printed_page": "15"})
+
+                out_dir = self.root / f"out_{backend}"
+                state = build_index(source=self.pdf, out=out_dir, extractor=backend, doc_id="mcu_ds")
+                self.assertEqual(state["parsed_docs"], 1)
+                with DatabookServer(out_dir) as server:
+                    cover = server.call_tool("page", {"doc_id": "mcu_ds", "pdf_page": 1})
+                    self.assertIsNone(cover["printed_page"])
+
+                    errata_page = server.call_tool("page", {"doc_id": "mcu_ds", "printed_page": "15"})
+                    self.assertEqual(errata_page["pdf_page"], 16)
+                    self.assertEqual(errata_page["printed_page"], "15")
+                    self.assertIn("ERR_PLL_01 workaround notes.", errata_page["text"])
+
+                    hit = server.call_tool("search", {"query": "ERR_PLL_01"})["hits"][0]
+                    self.assertEqual(hit["pdf_page"], 16)
+                    self.assertEqual(hit["printed_page"], "15")
+
+                # Simulate an index built with old pageprep_version='2' -> must re-parse, not reuse.
+                with closing(sqlite3.connect(state["index_file"])) as con:
+                    con.execute("UPDATE docs SET pageprep_version='2'")
+                    con.commit()
+                rebuilt = build_index(source=self.pdf, out=out_dir, extractor=backend, doc_id="mcu_ds")
+                self.assertEqual(rebuilt["parsed_docs"], 1)
+                self.assertEqual(rebuilt["reused_docs"], 0)
+
 
 class DemoSyntheticSmokeTests(unittest.TestCase):
     def test_demo_synthetic_runs_cleanly(self) -> None:
